@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>My Dodge Game</title>
+<style>
+  /* Basic page setup — feel free to change colors/sizes later */
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    background: #12151a;
+    color: #f3efe6;
+    font-family: -apple-system, sans-serif;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .stage {
+    position: relative;
+    width: min(96vw, 720px);
+    aspect-ratio: 3 / 4;
+  }
+
+  canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+    background: radial-gradient(circle at 50% 20%, #232833, #12151a 70%);
+    border: 1px solid rgba(243,239,230,0.12);
+    border-radius: 12px;
+  }
+
+  .hud {
+    position: absolute;
+    top: 14px;
+    left: 16px;
+    right: 16px;
+    display: flex;
+    justify-content: space-between;
+    font-family: monospace;
+    font-size: 0.9rem;
+  }
+</style>
+</head>
+<body>
+
+<div class="stage">
+  <canvas id="game"></canvas>
+
+  <div class="hud">
+    <span>SCORE <span id="score">0</span></span>
+    <span id="catLives">CAT 3</span>
+    <span id="lives">LIVES 3</span>
+  </div>
+</div>
+
+<script>
+// ============================================================
+// GAME SPEC (from the 5W1H plan)
+//   Player  : small white dog, moves left/right with arrow keys
+//   Player bullet : bone, fired with spacebar
+//   Enemy   : black-and-white cat, HP = 10
+//   Enemy bullet  : poop, fired by the cat at the player
+//   Cat rule 1 (HP)      : each bone hit -> HP -= 1. At HP 0,
+//                          the cat is removed and a new cat spawns.
+//   Cat rule 2 (cooldown): every 3 bone hits the cat takes,
+//                          it stops attacking for 5 seconds,
+//                          then resumes (hit counter resets after).
+//   Win condition  : after the 3rd cat (3rd respawn) is defeated,
+//                    show a victory message.
+//   Lose condition : when player lives reach 0, show game over.
+//
+// Fill in the TODOs below in this order: WHO -> WHERE -> WHEN
+// -> WHAT -> HOW -> WHY. Reload the page in your browser after
+// each step to test it before moving to the next.
+// ============================================================
+
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const scoreEl = document.getElementById('score');
+const livesEl = document.getElementById('lives');
+const catLivesEl = document.getElementById('catLives');
+
+// --- Canvas sizing (setup code, already done for you) ---
+let W, H;
+function resize() {
+  const rect = canvas.getBoundingClientRect();
+  W = rect.width;
+  H = rect.height;
+  canvas.width = W;
+  canvas.height = H;
+}
+window.addEventListener('resize', resize);
+resize();
+
+// ------------------------------------------------------------
+// WHO — define the entities in your game.
+// TODO: create a player object (the dog): x, y, width, height, speed.
+// TODO: create an array to hold cat objects. Each cat needs at
+//       least: x, y, width, height, speed, hp (starts at 10),
+//       hitsSinceCooldown (starts at 0), and cooldownUntil (a
+//       timestamp, or 0 when not on cooldown).
+// TODO: create an array to hold bone objects (player bullets).
+// TODO: create an array to hold poop objects (enemy bullets).
+// TODO: create a counter for how many cats have been defeated
+//       so far (catsDefeated, starts at 0) — used for the win
+//       condition (win at catsDefeated === 3).
+// ------------------------------------------------------------
+const player = {
+  x: W / 2,        // 화면 가로 중앙에서 시작
+  y: H - 60,        // 화면 아래쪽에서 시작 (하단에서 60px 위)
+  width: 32,        // 강아지 크기 (가로)
+  height: 32,        // 강아지 크기 (세로)
+  speed: 300         // 초당 300px 이동
+};
+
+let cats = [];
+let bones = [];
+let poops = [];
+let catsDefeated = 0;
+let score = 0;
+let lives = 3;
+let gameOver = false;
+
+
+// ------------------------------------------------------------
+// WHERE — track input state.
+// TODO: listen for keydown/keyup events and store which keys
+//       are currently pressed (e.g. in a "keys" object).
+//       Left/Right arrows move the dog, Space fires a bone.
+// ------------------------------------------------------------
+const keys = {};
+
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'Space') e.preventDefault();
+  keys[e.code] = true;
+});
+
+window.addEventListener('keyup', (e) => {
+  keys[e.code] = false;
+});
+
+
+// ------------------------------------------------------------
+// WHEN — decide what happens over time.
+// TODO: write a spawnCat() function that adds a new cat to the
+//       cats array at a random x position, y = 0, hp = 10.
+// TODO: decide how often spawnCat() should be called (e.g. only
+//       when there are 0 cats on screen, so it feels like "one
+//       cat at a time").
+// TODO: decide how often the player can fire a bone (cooldown
+//       between shots, e.g. ~0.2s).
+// ------------------------------------------------------------
+function spawnCat() {
+  const size = 32;
+
+  cats.push({
+    x: Math.random() * (W - size),
+    y: 40,                          // 상단에 고정
+    width: size,
+    height: size,
+    speed: 120,                     // 좌우 이동 속도
+    dir: Math.random() < 0.5 ? -1 : 1,  // 이동 방향
+    hp: 10,
+    hitsSinceCooldown: 0,
+    cooldownUntil: 0,
+    shootTimer: 1.5                 // 다음 발사까지 남은 시간
+  });
+}
+
+let shootCooldown = 0;
+
+
+// ------------------------------------------------------------
+// WHAT — write the game rules (the update function).
+// TODO: move the dog left/right based on pressed keys.
+// TODO: move bones upward, remove them when off-screen.
+// TODO: move poop downward, remove it when off-screen.
+// TODO: move each cat (only if not on cooldown — a cat on
+//       cooldown should pause its poop-throwing, but can still
+//       be hit by bones).
+// TODO: detect collisions:
+//         - bone hits cat -> remove bone, cat.hp -= 1,
+//           cat.hitsSinceCooldown += 1, add to score.
+//           If cat.hitsSinceCooldown reaches 3, set
+//           cat.cooldownUntil = now + 5 seconds and reset
+//           cat.hitsSinceCooldown to 0.
+//           If cat.hp reaches 0, remove the cat, increment
+//           catsDefeated, and check the win condition
+//           (catsDefeated === 3 -> victory).
+//         - poop hits dog -> remove poop, lives -= 1.
+//         - cat touches dog directly -> remove cat, lives -= 1
+//           (contact damage, in addition to poop).
+// TODO: check for game over when lives reach 0.
+// ------------------------------------------------------------
+function isColliding(a, b) {
+  return a.x < b.x + b.width &&
+         a.x + a.width > b.x &&
+         a.y < b.y + b.height &&
+         a.y + a.height > b.y;
+}
+
+function update(dt) {
+  if (gameOver) return;
+
+  // dt = time in seconds since the last frame
+
+  if (keys['ArrowLeft'])  player.x -= player.speed * dt;
+  if (keys['ArrowRight']) player.x += player.speed * dt;
+
+  // 화면 밖으로 못 나가게 막기
+  player.x = Math.max(0, Math.min(W - player.width, player.x));
+
+  shootCooldown -= dt;
+
+  if (keys['Space'] && shootCooldown <= 0) {
+    bones.push({
+      x: player.x + player.width / 2 - 3,
+      y: player.y,
+      width: 6,
+      height: 14
+    });
+    shootCooldown = 0.2;
+  }
+
+  bones.forEach(b => b.y -= 400 * dt); // 위로 이동하는 속도
+  bones = bones.filter(b => b.y > 0); // 화면 위로 나가면 제거
+
+  poops.forEach(p => p.y += 150 * dt); // 아래로 이동하는 속도
+  poops = poops.filter(p => p.y < H); // 화면 아래로 나가면 제거
+
+  if (cats.length === 0) spawnCat();
+
+  cats.forEach(cat => {
+    const onCooldown = cat.cooldownUntil > performance.now();
+    if (onCooldown) return; // 쿨다운 중이면 안 움직이고 안 쏨
+
+    // 좌우로 이동, 벽에 닿으면 방향 반전
+    cat.x += cat.dir * cat.speed * dt;
+    if (cat.x <= 0 || cat.x + cat.width >= W) {
+      cat.dir *= -1;
+    }
+
+    // 일정 주기로 똥 발사
+    cat.shootTimer -= dt;
+    if (cat.shootTimer <= 0) {
+      poops.push({
+        x: cat.x + cat.width / 2 - 3,
+        y: cat.y + cat.height,
+        width: 6,
+        height: 10
+      });
+      cat.shootTimer = 1.5; // 발사 주기, 원하는 값으로 조절
+    }
+  });
+
+  for (let i = cats.length - 1; i >= 0; i--) {
+    const cat = cats[i];
+
+    for (let j = bones.length - 1; j >= 0; j--) {
+      if (isColliding(cat, bones[j])) {
+        bones.splice(j, 1);           // 뼈다귀 제거
+        cat.hp -= 1;
+        cat.hitsSinceCooldown += 1;
+        score += 10;
+
+        if (cat.hitsSinceCooldown >= 3) {
+          cat.cooldownUntil = performance.now() + 5000; // 5초
+          cat.hitsSinceCooldown = 0;
+        }
+
+        if (cat.hp <= 0) {
+          cats.splice(i, 1);
+          catsDefeated += 1;
+
+          if (catsDefeated >= 3) {
+            winGame();
+          }
+        }
+        break; // 이 고양이는 처리 끝, 다음 고양이로
+      }
+    }
+  }
+
+  for (let i = poops.length - 1; i >= 0; i--) {
+    if (isColliding(poops[i], player)) {
+      poops.splice(i, 1);
+      lives -= 1;
+    }
+  }
+
+  for (let i = cats.length - 1; i >= 0; i--) {
+    if (isColliding(cats[i], player)) {
+      cats.splice(i, 1);
+      lives -= 1;
+    }
+  }
+}
+
+
+// ------------------------------------------------------------
+// HOW — draw everything on screen (the render function).
+// TODO: clear the canvas each frame.
+// TODO: draw the dog (start with a simple white rectangle/circle,
+//       swap in a sprite image later if you want).
+// TODO: draw each bone (player bullet).
+// TODO: draw each cat (black + white coloring; you can dim a
+//       cat's color while it's on cooldown so it's easy to see).
+// TODO: draw each poop (enemy bullet).
+// TODO: update the score/lives text in the HUD.
+// ------------------------------------------------------------
+function winGame() {
+  gameOver = true;
+  const restart = confirm('승리하셨습니다! 다시 시작하시겠습니까?');
+  if (restart) {
+    resetGame();
+  }
+}
+
+function resetGame() {
+  score = 0;
+  lives = 3;
+  catsDefeated = 0;
+  cats = [];
+  bones = [];
+  poops = [];
+  gameOver = false;
+}
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+
+  ctx.font = `${player.width}px serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('🐶', player.x + player.width / 2, player.y + player.height / 2);
+
+  ctx.fillStyle = '#f3efe6'; // 뼈다귀 색
+  bones.forEach(b => {
+    ctx.fillRect(b.x, b.y, 6, 14); // 뼈다귀 가로 6px, 세로 14px
+  });
+
+  cats.forEach(cat => {
+    const hpRatio = cat.hp / 10;
+    ctx.fillStyle = 'rgba(243,239,230,0.25)';
+    ctx.fillRect(cat.x, cat.y - 10, cat.width, 4);
+    ctx.fillStyle = '#c1440e';
+    ctx.fillRect(cat.x, cat.y - 10, cat.width * hpRatio, 4);
+
+    ctx.font = `${cat.width}px serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('🐱', cat.x + cat.width / 2, cat.y + cat.height / 2);
+  });
+
+  poops.forEach(p => {
+    ctx.font = `${p.width * 2}px serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('💩', p.x, p.y);
+  });
+
+  scoreEl.textContent = score;
+  catLivesEl.textContent = 'CAT ' + (3 - catsDefeated);
+  livesEl.textContent = '♥'.repeat(lives);
+}
+
+
+// ------------------------------------------------------------
+// WHY — decide the win/lose feedback.
+// TODO: when lives reach 0, stop the game loop from moving
+//       anything further and show a "Game Over" message.
+// TODO: when catsDefeated reaches 3, stop the game loop and
+//       show a "You Win!" message instead.
+// TODO (optional): add a restart button that resets score,
+//       lives, catsDefeated, and clears the cats/bones/poop
+//       arrays.
+// ------------------------------------------------------------
+
+
+// --- Main loop (setup code, already done for you) ---
+let lastTime = null;
+function loop(t) {
+  if (lastTime === null) lastTime = t;
+  const dt = (t - lastTime) / 1000;
+  lastTime = t;
+  update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+
+</body>
+</html>
